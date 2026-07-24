@@ -6,6 +6,7 @@ ENABLE_ARCHS = $(HOST_ARCH)
 EXTRADLLFLAGS = -mconsole
 
 SOURCES = \
+	scsi.c \
 	shutdown.c \
 	wineboot.c \
 	wineboot.man.in \

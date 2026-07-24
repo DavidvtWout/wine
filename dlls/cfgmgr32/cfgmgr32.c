@@ -830,9 +830,8 @@ static LSTATUS enum_device_instances( HKEY root, struct device *dev, const DEVPR
 
     for (UINT i = 0; !err && !(err = RegEnumKeyW( root, i, dev->instance, ARRAY_SIZE(dev->instance) )); i++)
     {
-        if ((err = open_key( root, dev->instance, KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE, TRUE, &hkey ))) break;
-        if ((err = matches_device_property( hkey, dev, key, value )) == ERROR_NO_MATCH) err = ERROR_SUCCESS;
-        else if (!err)
+        if (open_key( root, dev->instance, KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE, TRUE, &hkey )) continue;
+        if (!matches_device_property( hkey, dev, key, value ))
         {
             WCHAR path[MAX_PATH];
             len = swprintf( path, ARRAY_SIZE(path), L"%s\\%s\\%s", dev->enumerator, dev->device, dev->instance );
@@ -854,7 +853,8 @@ static LSTATUS enum_enumerator_devices( HKEY root, struct device *dev, const WCH
     for (UINT i = 0; !err && !(err = RegEnumKeyW( root, i, dev->device, ARRAY_SIZE(dev->device) )); i++)
     {
         if (device && wcsicmp( dev->device, device )) continue;
-        if ((err = open_key( root, dev->device, KEY_ENUMERATE_SUB_KEYS, TRUE, &hkey ))) break;
+        /* skip a device whose key can't be opened rather than aborting */
+        if (open_key( root, dev->device, KEY_ENUMERATE_SUB_KEYS, TRUE, &hkey )) continue;
         err = enum_device_instances( hkey, dev, key, prop, all, callback, context );
         RegCloseKey( hkey );
     }
@@ -885,7 +885,8 @@ static LSTATUS enum_devices( const WCHAR *filter, const DEVPROPKEY *key, const W
     for (UINT i = 0; !err && !(err = RegEnumKeyW( root, i, dev.enumerator, ARRAY_SIZE(dev.enumerator) )); i++)
     {
         if (filter && wcsicmp( dev.enumerator, enumerator )) continue;
-        if ((err = open_key( root, dev.enumerator, KEY_ENUMERATE_SUB_KEYS, TRUE, &hkey ))) break;
+        /* skip an enumerator whose key can't be opened rather than aborting */
+        if (open_key( root, dev.enumerator, KEY_ENUMERATE_SUB_KEYS, TRUE, &hkey )) continue;
         err = enum_enumerator_devices( hkey, &dev, device, key, value, all, callback, context );
         RegCloseKey( hkey );
     }
@@ -2073,13 +2074,63 @@ CONFIGRET WINAPI CM_Get_DevNode_Property_Keys( DEVINST node, DEVPROPKEY *keys, U
     return CM_Get_DevNode_Property_Keys_Ex( node, keys, count, flags, NULL );
 }
 
+struct relation_search
+{
+    WCHAR current[MAX_DEVICE_ID_LEN];
+    WCHAR path[MAX_DEVICE_ID_LEN];
+    BOOL seen, found;
+};
+
+static LSTATUS find_first_relation( HKEY hkey, const void *object, const WCHAR *path, UINT path_len, void *context )
+{
+    struct relation_search *search = context;
+
+    if (object && !search->found)
+    {
+        lstrcpynW( search->path, path, ARRAY_SIZE(search->path) );
+        search->found = TRUE;
+    }
+    return ERROR_SUCCESS;
+}
+
+static LSTATUS find_next_relation( HKEY hkey, const void *object, const WCHAR *path, UINT path_len, void *context )
+{
+    struct relation_search *search = context;
+
+    if (!object || search->found) return ERROR_SUCCESS;
+    if (!search->seen)
+    {
+        if (!wcsicmp( search->current, path )) search->seen = TRUE;
+        return ERROR_SUCCESS;
+    }
+    lstrcpynW( search->path, path, ARRAY_SIZE(search->path) );
+    search->found = TRUE;
+    return ERROR_SUCCESS;
+}
+
 /***********************************************************************
  *             CM_Get_Child_Ex  (cfgmgr32.@)
  */
 CONFIGRET WINAPI CM_Get_Child_Ex( DEVINST *child, DEVINST node, ULONG flags, HMACHINE machine )
 {
-    FIXME( "child %p, node %#lx, flags %#lx, machine %p stub!\n", child, node, flags, machine );
-    return CR_SUCCESS;
+    struct relation_search search = {{0}, {0}, FALSE, FALSE};
+    WCHAR parent_id[MAX_DEVICE_ID_LEN];
+    struct device dev;
+    LSTATUS err;
+
+    TRACE( "child %p, node %#lx, flags %#lx, machine %p\n", child, node, flags, machine );
+    if (machine) FIXME( "machine %p not implemented!\n", machine );
+
+    if (!child) return CR_INVALID_POINTER;
+    *child = 0;
+    if (flags) return CR_INVALID_FLAG;
+    if (devnode_get_device( node, &dev )) return CR_INVALID_DEVNODE;
+    if (CM_Get_Device_IDW( node, parent_id, ARRAY_SIZE(parent_id), 0 )) return CR_INVALID_DEVNODE;
+
+    err = enum_devices( NULL, &DEVPKEY_Device_Parent, parent_id, TRUE, find_first_relation, &search );
+    if (err) return map_error_node( err );
+    if (!search.found) return CR_NO_SUCH_DEVNODE;
+    return CM_Locate_DevNodeW( child, search.path, 0 );
 }
 
 /***********************************************************************
@@ -2131,8 +2182,30 @@ CONFIGRET WINAPI CM_Get_DevNode_Status( ULONG *status, ULONG *problem, DEVINST n
  */
 CONFIGRET WINAPI CM_Get_Sibling_Ex( DEVINST *sibling, DEVINST node, ULONG flags, HMACHINE machine )
 {
-    FIXME( "sibling %p, node %#lx, flags %#lx, machine %p stub!\n", sibling, node, flags, machine );
-    return CR_FAILURE;
+    struct relation_search search = {{0}, {0}, FALSE, FALSE};
+    WCHAR parent_id[MAX_DEVICE_ID_LEN];
+    struct property prop;
+    DEVPROPTYPE type;
+    struct device dev;
+    DWORD size = sizeof(parent_id);
+    LSTATUS err;
+
+    TRACE( "sibling %p, node %#lx, flags %#lx, machine %p\n", sibling, node, flags, machine );
+    if (machine) FIXME( "machine %p not implemented!\n", machine );
+
+    if (!sibling) return CR_INVALID_POINTER;
+    *sibling = 0;
+    if (flags) return CR_INVALID_FLAG;
+    if (devnode_get_device( node, &dev )) return CR_INVALID_DEVNODE;
+    if (CM_Get_Device_IDW( node, search.current, ARRAY_SIZE(search.current), 0 )) return CR_INVALID_DEVNODE;
+
+    init_property( &prop, &DEVPKEY_Device_Parent, &type, (BYTE *)parent_id, &size, TRUE );
+    if (get_device_property( HKEY_LOCAL_MACHINE, &dev, &prop )) return CR_NO_SUCH_DEVNODE;
+
+    err = enum_devices( NULL, &DEVPKEY_Device_Parent, parent_id, TRUE, find_next_relation, &search );
+    if (err) return map_error_node( err );
+    if (!search.found) return CR_NO_SUCH_DEVNODE;
+    return CM_Locate_DevNodeW( sibling, search.path, 0 );
 }
 
 /***********************************************************************
