@@ -20,8 +20,6 @@
 #include <cfgmgr32.h>
 #include <devguid.h>
 #include <setupapi.h>
-#define WINE_MOUNTMGR_EXTENSIONS
-#include <ddk/mountmgr.h>
 
 #include "wine/debug.h"
 
@@ -225,7 +223,16 @@ static WCHAR *get_interface_path( HDEVINFO set, SP_DEVICE_INTERFACE_DATA *iface 
     return (WCHAR *)detail;
 }
 
-static void create_device_symlink( const WCHAR *name, const WCHAR *unix_path );
+/* Point the DOS device name of a device interface (its path without the \\?\
+ * prefix) at an NT device created by mountmgr, or remove it if target is NULL.
+ * wineboot runs at the start of every session, so the link is recreated each
+ * time. */
+static void link_interface_path( const WCHAR *path, const WCHAR *target )
+{
+    if (wcsncmp( path, L"\\\\?\\", 4 )) return;
+    if (!DefineDosDeviceW( DDD_RAW_TARGET_PATH | (target ? 0 : DDD_REMOVE_DEFINITION), path + 4, target ) && target)
+        WARN( "failed to link %s -> %s, error %lu\n", debugstr_w(path), debugstr_w(target), GetLastError() );
+}
 
 static void unlink_interface( HDEVINFO set, SP_DEVINFO_DATA *device, const GUID *guid )
 {
@@ -235,8 +242,7 @@ static void unlink_interface( HDEVINFO set, SP_DEVINFO_DATA *device, const GUID 
     if (!SetupDiEnumDeviceInterfaces( set, device, guid, 0, &iface )) return;
     if (!(buffer = get_interface_path( set, &iface ))) return;
     path = ((SP_DEVICE_INTERFACE_DETAIL_DATA_W *)buffer)->DevicePath;
-    if (!wcsncmp( path, L"\\\\?\\", 4 ))
-        create_device_symlink( path + 4, NULL );
+    link_interface_path( path, NULL );
     free( buffer );
 }
 
@@ -300,48 +306,6 @@ static void remove_scsi_devices(void)
     SetupDiDestroyDeviceInfoList( set );
 }
 
-/* Create a DosDevices symlink <name> -> <unix_path> via the mount manager, so a
- * SPTI app that CreateFile()s the interface path reaches the sg device. Unlike
- * DefineDosDevice's object symlink (which targets \??\unix\... and is resolved
- * server-side, where \??\unix is unknown -> STATUS_OBJECT_PATH_NOT_FOUND), this
- * is a real dosdevices/ filesystem symlink resolved client-side by ntdll. See
- * BDT-BEDROCK docs/op175-debug. Passing a NULL unix_path removes the link. */
-static void create_device_symlink( const WCHAR *name, const WCHAR *unix_path )
-{
-    struct mountmgr_device_symlink *input;
-    int name_len, path_len;
-    DWORD size, ret;
-    char *buffer;
-    HANDLE mgr;
-
-    name_len = WideCharToMultiByte( CP_UNIXCP, 0, name, -1, NULL, 0, NULL, NULL );
-    path_len = unix_path ? WideCharToMultiByte( CP_UNIXCP, 0, unix_path, -1, NULL, 0, NULL, NULL ) : 0;
-    size = sizeof(*input) + name_len + path_len;
-    if (!(buffer = calloc( 1, size ))) return;
-
-    input = (struct mountmgr_device_symlink *)buffer;
-    input->dev_offset = sizeof(*input);
-    WideCharToMultiByte( CP_UNIXCP, 0, name, -1, buffer + input->dev_offset, name_len, NULL, NULL );
-    if (unix_path)
-    {
-        input->dest_offset = sizeof(*input) + name_len;
-        WideCharToMultiByte( CP_UNIXCP, 0, unix_path, -1, buffer + input->dest_offset, path_len, NULL, NULL );
-    }
-
-    mgr = CreateFileW( MOUNTMGR_DOS_DEVICE_NAME, GENERIC_READ | GENERIC_WRITE,
-                       FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, 0 );
-    if (mgr == INVALID_HANDLE_VALUE)
-        WARN( "failed to open mount manager, error %lu\n", GetLastError() );
-    else
-    {
-        if (!DeviceIoControl( mgr, IOCTL_MOUNTMGR_DEFINE_DEVICE_SYMLINK, buffer, size, NULL, 0, &ret, NULL ))
-            WARN( "failed to link %s -> %s, error %lu\n",
-                  debugstr_w(name), debugstr_w(unix_path), GetLastError() );
-        CloseHandle( mgr );
-    }
-    free( buffer );
-}
-
 static void mark_interface_linked( const WCHAR *path, const GUID *guid )
 {
     static const WCHAR key_prefix[] =
@@ -371,7 +335,8 @@ static void mark_interface_linked( const WCHAR *path, const GUID *guid )
     free( key_path );
 }
 
-static void expose_tape_interface( HDEVINFO set, SP_DEVINFO_DATA *device, const struct tape_config *config )
+static void expose_tape_interface( HDEVINFO set, SP_DEVINFO_DATA *device, const struct tape_config *config,
+                                   const WCHAR *target )
 {
     SP_DEVICE_INTERFACE_DATA iface = {sizeof(iface)};
     WCHAR *buffer, *path;
@@ -389,22 +354,21 @@ static void expose_tape_interface( HDEVINFO set, SP_DEVINFO_DATA *device, const 
 
     path = ((SP_DEVICE_INTERFACE_DETAIL_DATA_W *)buffer)->DevicePath;
     mark_interface_linked( path, &wine_tape_interface_guid );
-    create_device_symlink( path + 4, config->path );
+    link_interface_path( path, target );
     free( buffer );
 }
 
 /* Expose a GUID_DEVINTERFACE_STORAGEPORT interface on the SCSI adapter node.
  * SPTI applications (e.g. OP-175) locate the HBA by querying this interface on
  * the adapter via CM_Get_Device_Interface_List(); without it they never obtain
- * a port handle and report "no drive found". The interface is mapped to a Unix
- * sg device so the resulting handle services IOCTL_SCSI_GET_INQUIRY_DATA and
- * IOCTL_SCSI_PASS_THROUGH(_DIRECT) through ntdll's existing SG_IO path.
+ * a port handle and report "no drive found". The interface is linked to a
+ * SCSI adapter device created by mountmgr, which passes SCSI requests through
+ * to the Unix device.
  *
- * NB: this maps the port to a single sg device. Representing multiple targets
- * behind one port requires target->sg routing in the IOCTL handler (see the
- * ntdll SCSI passthrough path); for the common one-drive-per-port layout this
- * mapping is sufficient. */
-static void expose_storageport_interface( HDEVINFO set, SP_DEVINFO_DATA *adapter, const WCHAR *unix_path )
+ * NB: mountmgr creates one adapter per tape, so this exposes only the first
+ * tape. Representing multiple targets behind one port requires target routing
+ * in mountmgr; for the common one-drive-per-port layout this is sufficient. */
+static void expose_storageport_interface( HDEVINFO set, SP_DEVINFO_DATA *adapter, const WCHAR *target )
 {
     SP_DEVICE_INTERFACE_DATA iface = {sizeof(iface)};
     WCHAR *buffer, *path;
@@ -422,7 +386,7 @@ static void expose_storageport_interface( HDEVINFO set, SP_DEVINFO_DATA *adapter
 
     path = ((SP_DEVICE_INTERFACE_DETAIL_DATA_W *)buffer)->DevicePath;
     mark_interface_linked( path, &wine_storageport_interface_guid );
-    create_device_symlink( path + 4, unix_path );
+    link_interface_path( path, target );
     free( buffer );
 }
 
@@ -432,7 +396,7 @@ void install_scsi_devices(void)
     static const WCHAR tape_desc_prefix[] = L"Wine SCSI tape device ";
     struct tape_config *devices;
     SP_DEVINFO_DATA adapter = {sizeof(adapter)}, tape = {sizeof(tape)};
-    WCHAR instance[MAX_DEVICE_ID_LEN], location[128], *description;
+    WCHAR instance[MAX_DEVICE_ID_LEN], location[128], target[32], *description;
     DWORD bus = 0, address;
     unsigned int count, i;
     HDEVINFO set;
@@ -448,8 +412,9 @@ void install_scsi_devices(void)
     if (!create_scsi_device( set, adapter_instance, &GUID_DEVCLASS_SCSIADAPTER, adapter_desc,
                              adapter_hardware_id, sizeof(adapter_hardware_id), &adapter )) goto done;
 
-    /* Advertise the adapter as an openable SPTI storage port. */
-    if (count) expose_storageport_interface( set, &adapter, devices[0].path );
+    /* Advertise the adapter as an openable SPTI storage port. mountmgr numbers
+     * its devices in the same (sorted) order as read_tape_config(). */
+    if (count) expose_storageport_interface( set, &adapter, L"\\Device\\ScsiPort0" );
 
     for (i = 0; i < count; i++)
     {
@@ -475,7 +440,8 @@ void install_scsi_devices(void)
         address = i;
         SetupDiSetDeviceRegistryPropertyW( set, &tape, SPDRP_ADDRESS, (const BYTE *)&address, sizeof(address) );
         SetupDiSetDeviceRegistryPropertyW( set, &tape, SPDRP_UI_NUMBER, (const BYTE *)&i, sizeof(i) );
-        expose_tape_interface( set, &tape, &devices[i] );
+        swprintf( target, ARRAY_SIZE(target), L"\\Device\\Tape%u", i );
+        expose_tape_interface( set, &tape, &devices[i], target );
     }
 
 done:

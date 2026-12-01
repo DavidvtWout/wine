@@ -266,27 +266,6 @@ static NTSTATUS define_unix_drive( const void *in_buff, SIZE_T insize )
     }
 }
 
-/* implementation of IOCTL_MOUNTMGR_DEFINE_DEVICE_SYMLINK */
-static NTSTATUS define_device_symlink( const void *in_buff, SIZE_T insize )
-{
-    const struct mountmgr_device_symlink *input = in_buff;
-    struct set_dosdev_symlink_params params = { NULL, NULL };
-
-    if (input->dev_offset >= insize) return STATUS_INVALID_PARAMETER;
-    params.dev = (const char *)in_buff + input->dev_offset;
-    if (!memchr( params.dev, 0, insize - input->dev_offset )) return STATUS_INVALID_PARAMETER;
-
-    if (input->dest_offset)
-    {
-        if (input->dest_offset >= insize) return STATUS_INVALID_PARAMETER;
-        params.dest = (const char *)in_buff + input->dest_offset;
-        if (!memchr( params.dest, 0, insize - input->dest_offset )) return STATUS_INVALID_PARAMETER;
-    }
-
-    TRACE( "linking %s -> %s\n", debugstr_a(params.dev), debugstr_a(params.dest) );
-    return MOUNTMGR_CALL( set_dosdev_symlink, &params );
-}
-
 /* implementation of IOCTL_MOUNTMGR_DEFINE_SHELL_FOLDER */
 static NTSTATUS define_shell_folder( const void *in_buff, SIZE_T insize )
 {
@@ -472,16 +451,6 @@ static NTSTATUS WINAPI mountmgr_ioctl( DEVICE_OBJECT *device, IRP *irp )
                                    irpsp->Parameters.DeviceIoControl.InputBufferLength,
                                    irpsp->Parameters.DeviceIoControl.OutputBufferLength,
                                    &irp->IoStatus );
-        break;
-    case IOCTL_MOUNTMGR_DEFINE_DEVICE_SYMLINK:
-        if (irpsp->Parameters.DeviceIoControl.InputBufferLength < sizeof(struct mountmgr_device_symlink))
-        {
-            status = STATUS_INVALID_PARAMETER;
-            break;
-        }
-        irp->IoStatus.Information = 0;
-        status = define_device_symlink( irp->AssociatedIrp.SystemBuffer,
-                                        irpsp->Parameters.DeviceIoControl.InputBufferLength );
         break;
     case IOCTL_MOUNTMGR_DEFINE_SHELL_FOLDER:
         if (irpsp->Parameters.DeviceIoControl.InputBufferLength < sizeof(struct mountmgr_shell_folder))

@@ -86,14 +86,6 @@ struct mountmgr_shell_folder
     ULONG    symlink_offset;
 };
 
-#define IOCTL_MOUNTMGR_DEFINE_DEVICE_SYMLINK CTL_CODE(MOUNTMGRCONTROLTYPE, 36, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
-
-struct mountmgr_device_symlink
-{
-    ULONG dev_offset;   /* offset of the DosDevices link name (ASCII, NUL-terminated) */
-    ULONG dest_offset;  /* offset of the Unix target path (ASCII, NUL-terminated); 0 to remove */
-};
-
 #define IOCTL_MOUNTMGR_READ_CREDENTIAL       CTL_CODE(MOUNTMGRCONTROLTYPE, 48, METHOD_BUFFERED, FILE_READ_ACCESS)
 #define IOCTL_MOUNTMGR_WRITE_CREDENTIAL      CTL_CODE(MOUNTMGRCONTROLTYPE, 49, METHOD_BUFFERED, FILE_WRITE_ACCESS)
 #define IOCTL_MOUNTMGR_DELETE_CREDENTIAL     CTL_CODE(MOUNTMGRCONTROLTYPE, 50, METHOD_BUFFERED, FILE_WRITE_ACCESS)
