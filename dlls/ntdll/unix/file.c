@@ -5314,6 +5314,7 @@ static BOOL scsi_pass_through_direct_completion( void *user, ULONG_PTR *info, un
         }
     }
 
+    free( async->buffer );
     release_fileio( &async->io );
     return TRUE;
 }
@@ -5607,7 +5608,11 @@ static NTSTATUS ioctl_scsi_pass_through_direct( HANDLE handle, HANDLE event,
     }
     SERVER_END_REQ;
 
-    if (status != STATUS_PENDING) free( async );
+    if (status != STATUS_PENDING)
+    {
+        free( async->buffer );
+        free( async );
+    }
 
     if (wait_handle) status = wait_async( wait_handle, (options & FILE_SYNCHRONOUS_IO_ALERT) );
     return status;
