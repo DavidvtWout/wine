@@ -228,6 +228,8 @@ extern NTSTATUS cdrom_open( void *args );
 extern NTSTATUS cdrom_close( void *args );
 extern NTSTATUS cdrom_read( void *args );
 extern NTSTATUS cdrom_ioctl( void *args );
+extern NTSTATUS scsi_ioctl( int fd, unsigned int code, const void *input, unsigned int input_size,
+                           void *output, unsigned int output_size, int wow64, unsigned int *ret_size );
 extern NTSTATUS dhcp_request( void *args );
 extern NTSTATUS query_symbol_file( void *args );
 extern NTSTATUS read_credential( void *args );
