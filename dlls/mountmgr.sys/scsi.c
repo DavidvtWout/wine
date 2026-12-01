@@ -27,6 +27,7 @@
 
 #include "config.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -449,7 +450,7 @@ static NTSTATUS scsi_get_capabilities( int fd, IO_SCSI_CAPABILITIES *caps )
 #define INQ_CMD_LEN 6
 #define INQ_REPLY_LEN 36
 
-static NTSTATUS scsi_get_inquiry_data( int fd, unsigned int size,
+static NTSTATUS scsi_get_inquiry_data( int fd, const SCSI_ADDRESS *address, unsigned int size,
                                        SCSI_ADAPTER_BUS_INFO *info, unsigned int *ret_size )
 {
 #ifdef HAVE_SG_IO_HDR_T_INTERFACE_ID
@@ -457,7 +458,7 @@ static NTSTATUS scsi_get_inquiry_data( int fd, unsigned int size,
     SCSI_INQUIRY_DATA *inq_data;
     unsigned int needed_size;
     UCHAR sense_buffer[32];
-    SCSI_ADDRESS address;
+    SCSI_ADDRESS unix_address;
     sg_io_hdr_t cmd;
     NTSTATUS status;
     int version;
@@ -495,12 +496,16 @@ static NTSTATUS scsi_get_inquiry_data( int fd, unsigned int size,
     if (ioctl( fd, SG_IO, &cmd ))
         WARN( "failed to send SCSI command: %s\n", strerror( errno ));
 
-    if ((status = scsi_get_address( fd, &address )))
-        return status;
-    info->BusData[0].InitiatorBusId = address.PortNumber;
-    inq_data->PathId = address.PathId;
-    inq_data->TargetId = address.TargetId;
-    inq_data->Lun = address.Lun;
+    if (!address)
+    {
+        if ((status = scsi_get_address( fd, &unix_address )))
+            return status;
+        address = &unix_address;
+    }
+    info->BusData[0].InitiatorBusId = address->PortNumber;
+    inq_data->PathId = address->PathId;
+    inq_data->TargetId = address->TargetId;
+    inq_data->Lun = address->Lun;
     inq_data->DeviceClaimed = TRUE;
     inq_data->InquiryDataLength = INQ_REPLY_LEN;
     inq_data->NextInquiryDataOffset = 0;
@@ -513,9 +518,11 @@ static NTSTATUS scsi_get_inquiry_data( int fd, unsigned int size,
 }
 
 /* Handle the IOCTL_SCSI_* requests common to all SCSI devices on the Unix
- * device opened as fd. */
-NTSTATUS scsi_ioctl( int fd, unsigned int code, const void *input, unsigned int input_size,
-                     void *output, unsigned int output_size, int wow64, unsigned int *ret_size )
+ * device opened as fd. If address is NULL, the address of the Unix device is
+ * reported. */
+NTSTATUS scsi_ioctl( int fd, const SCSI_ADDRESS *address, unsigned int code,
+                     const void *input, unsigned int input_size, void *output,
+                     unsigned int output_size, int wow64, unsigned int *ret_size )
 {
     switch (code)
     {
@@ -523,7 +530,10 @@ NTSTATUS scsi_ioctl( int fd, unsigned int code, const void *input, unsigned int 
             if (output_size < sizeof(SCSI_ADDRESS))
                 return STATUS_BUFFER_TOO_SMALL;
             *ret_size = sizeof(SCSI_ADDRESS);
-            return scsi_get_address( fd, output );
+            if (!address)
+                return scsi_get_address( fd, output );
+            memcpy( output, address, sizeof(SCSI_ADDRESS) );
+            return STATUS_SUCCESS;
 
         case IOCTL_SCSI_GET_CAPABILITIES:
             if (output_size < sizeof(IO_SCSI_CAPABILITIES))
@@ -532,7 +542,7 @@ NTSTATUS scsi_ioctl( int fd, unsigned int code, const void *input, unsigned int 
             return scsi_get_capabilities( fd, output );
 
         case IOCTL_SCSI_GET_INQUIRY_DATA:
-            return scsi_get_inquiry_data( fd, output_size, output, ret_size );
+            return scsi_get_inquiry_data( fd, address, output_size, output, ret_size );
 
         case IOCTL_SCSI_PASS_THROUGH:
             if (wow64)
@@ -557,4 +567,52 @@ NTSTATUS scsi_ioctl( int fd, unsigned int code, const void *input, unsigned int 
                   code, code >> 16, (code >> 14) & 3, (code >> 2) & 0xfff, code & 3);
             return STATUS_NOT_SUPPORTED;
     }
+}
+
+struct scsi_device
+{
+    int fd;
+};
+
+NTSTATUS scsi_device_open( void *args )
+{
+    struct scsi_device_open_params *params = args;
+    struct scsi_device *device;
+
+    if (!(device = malloc( sizeof(*device) )))
+        return STATUS_NO_MEMORY;
+
+    /* Commands that write to the device need write access. */
+    if ((device->fd = open( params->unix_device, O_RDWR | O_NONBLOCK )) < 0)
+    {
+        NTSTATUS status = errno_to_status( errno );
+
+        WARN( "failed to open %s: %s\n", debugstr_a(params->unix_device), strerror( errno ) );
+        free( device );
+        return status;
+    }
+
+    params->device = device;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS scsi_device_close( void *args )
+{
+    struct scsi_device *device = args;
+
+    close( device->fd );
+    free( device );
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS scsi_device_ioctl( void *args )
+{
+    struct scsi_device_ioctl_params *params = args;
+
+    TRACE( "ioctl %#x\n", params->code );
+
+    params->ret_size = 0;
+    return scsi_ioctl( params->device->fd, params->address, params->code, params->input,
+                       params->input_size, params->output, params->output_size,
+                       params->wow64, &params->ret_size );
 }

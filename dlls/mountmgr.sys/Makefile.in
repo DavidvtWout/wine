@@ -15,4 +15,5 @@ SOURCES = \
 	diskarb.c \
 	mountmgr.c \
 	scsi.c \
+	tape.c \
 	unixlib.c

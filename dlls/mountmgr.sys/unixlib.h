@@ -119,6 +119,25 @@ struct cdrom_open_params
     struct cdrom *cdrom;
 };
 
+struct scsi_device_open_params
+{
+    const char *unix_device;
+    struct scsi_device *device;
+};
+
+struct scsi_device_ioctl_params
+{
+    struct scsi_device *device;
+    const SCSI_ADDRESS *address;
+    unsigned int code;
+    const void *input;
+    void *output;
+    unsigned int input_size;
+    unsigned int output_size;
+    unsigned int ret_size;
+    int wow64;
+};
+
 struct cdrom_read_params
 {
     struct cdrom *cdrom;
@@ -211,6 +230,9 @@ enum mountmgr_funcs
     unix_write_credential,
     unix_delete_credential,
     unix_enumerate_credentials,
+    unix_scsi_device_open,
+    unix_scsi_device_close,
+    unix_scsi_device_ioctl,
     unix_funcs_count
 };
 
@@ -228,8 +250,12 @@ extern NTSTATUS cdrom_open( void *args );
 extern NTSTATUS cdrom_close( void *args );
 extern NTSTATUS cdrom_read( void *args );
 extern NTSTATUS cdrom_ioctl( void *args );
-extern NTSTATUS scsi_ioctl( int fd, unsigned int code, const void *input, unsigned int input_size,
-                           void *output, unsigned int output_size, int wow64, unsigned int *ret_size );
+extern NTSTATUS scsi_ioctl( int fd, const SCSI_ADDRESS *address, unsigned int code,
+                            const void *input, unsigned int input_size, void *output,
+                            unsigned int output_size, int wow64, unsigned int *ret_size );
+extern NTSTATUS scsi_device_open( void *args );
+extern NTSTATUS scsi_device_close( void *args );
+extern NTSTATUS scsi_device_ioctl( void *args );
 extern NTSTATUS dhcp_request( void *args );
 extern NTSTATUS query_symbol_file( void *args );
 extern NTSTATUS read_credential( void *args );

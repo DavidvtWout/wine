@@ -582,6 +582,7 @@ NTSTATUS WINAPI DriverEntry( DRIVER_OBJECT *driver, UNICODE_STRING *path )
     UNICODE_STRING driver_harddisk = RTL_CONSTANT_STRING( L"\\Driver\\Harddisk" );
     UNICODE_STRING driver_serial = RTL_CONSTANT_STRING( L"\\Driver\\Serial" );
     UNICODE_STRING driver_parallel = RTL_CONSTANT_STRING( L"\\Driver\\Parallel" );
+    UNICODE_STRING driver_tape = RTL_CONSTANT_STRING( L"\\Driver\\Tape" );
     DEVICE_OBJECT *device;
     HKEY devicemap_key;
     NTSTATUS status;
@@ -627,6 +628,7 @@ NTSTATUS WINAPI DriverEntry( DRIVER_OBJECT *driver, UNICODE_STRING *path )
 
     IoCreateDriver( &driver_serial, serial_driver_entry );
     IoCreateDriver( &driver_parallel, parallel_driver_entry );
+    IoCreateDriver( &driver_tape, tape_driver_entry );
 
     return status;
 }

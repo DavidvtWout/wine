@@ -1886,7 +1886,7 @@ NTSTATUS cdrom_ioctl( void *args )
             return get_media_types_ex( params->cdrom, params->output );
 
         default:
-            return scsi_ioctl( params->cdrom->fd, code, params->input, params->input_size,
+            return scsi_ioctl( params->cdrom->fd, NULL, code, params->input, params->input_size,
                                params->output, params->output_size, params->wow64, &params->ret_size );
     }
 }
