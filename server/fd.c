@@ -103,6 +103,7 @@
 
 #include "winternl.h"
 #include "winioctl.h"
+#include "ntddscsi.h"
 #include "ddk/ntifs.h"
 #include "ddk/wdm.h"
 
@@ -3194,9 +3195,15 @@ DECL_HANDLER(ioctl)
 
     if ((async = create_request_async( fd, &req->async, 0 )))
     {
+        /* Complete SCSI passthrough synchronously, even on overlapped handles.
+         * Tape tools such as OP175 issue these on overlapped handles and treat
+         * a slow ERROR_IO_PENDING completion as a failed command. */
+        int force_blocking = req->code == IOCTL_SCSI_PASS_THROUGH ||
+                             req->code == IOCTL_SCSI_PASS_THROUGH_DIRECT;
+
         if (fd->fd_ops->ioctl) fd->fd_ops->ioctl( fd, req->code, async );
         else set_error( STATUS_OBJECT_TYPE_MISMATCH );
-        reply->wait = async_handoff( async, NULL, 0 );
+        reply->wait = async_handoff( async, NULL, force_blocking );
         reply->options = fd->options;
         release_object( async );
     }
