@@ -1610,6 +1610,23 @@ static NTSTATUS CDROM_RawRead(int fd, const RAW_READ_INFO* raw, void* buffer, DW
 }
 
 /******************************************************************
+ *        CDROM_dump_cdb
+ *        Formats a SCSI CDB as hex bytes for tracing.
+ */
+static const char *CDROM_dump_cdb(const UCHAR *cdb, UCHAR len)
+{
+    char buffer[16 * 3 + 1], *p = buffer;
+    UCHAR i;
+
+    if (len > 16) len = 16;
+    for (i = 0; i < len; i++)
+        p += snprintf(p, buffer + sizeof(buffer) - p, "%02x ", cdb[i]);
+    if (p != buffer) p[-1] = 0;
+    else *buffer = 0;
+    return wine_dbg_sprintf("%s", buffer);
+}
+
+/******************************************************************
  *        CDROM_ScsiPassThroughDirect
  *        Implements IOCTL_SCSI_PASS_THROUGH_DIRECT
  *
@@ -1630,6 +1647,10 @@ static NTSTATUS CDROM_ScsiPassThroughDirect(int fd, const SCSI_PASS_THROUGH_DIRE
 
     if (in_pkt->CdbLength > 16)
         return STATUS_INVALID_PARAMETER;
+
+    TRACE("CDB (%u bytes) %s DataIn=%u len=%u\n", in_pkt->CdbLength,
+          CDROM_dump_cdb(in_pkt->Cdb, in_pkt->CdbLength),
+          in_pkt->DataIn, in_pkt->DataTransferLength);
 
 #ifdef SENSEBUFLEN
     if (in_pkt->SenseInfoLength > SENSEBUFLEN)
@@ -1832,6 +1853,10 @@ static NTSTATUS CDROM_ScsiPassThrough(int fd, const SCSI_PASS_THROUGH *in_pkt, S
 
     if (in_pkt->CdbLength > 16)
         return STATUS_INVALID_PARAMETER;
+
+    TRACE("CDB (%u bytes) %s DataIn=%u len=%u\n", in_pkt->CdbLength,
+          CDROM_dump_cdb(in_pkt->Cdb, in_pkt->CdbLength),
+          in_pkt->DataIn, in_pkt->DataTransferLength);
 
 #ifdef SENSEBUFLEN
     if (in_pkt->SenseInfoLength > SENSEBUFLEN)

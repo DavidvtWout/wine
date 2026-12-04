@@ -4112,6 +4112,55 @@ static void test_CM_Get_Device_ID_List(void)
     free( buffer );
 }
 
+static void test_CM_Get_Child_Sibling(void)
+{
+    WCHAR iface[4096], instance_id[MAX_PATH];
+    DEVINST node, parent, child;
+    DWORD size, type;
+    CONFIGRET ret;
+    GUID guid = GUID_DEVINTERFACE_HID;
+    unsigned int i;
+
+    ret = CM_Get_Child( NULL, 0, 0 );
+    ok_x4( ret, ==, CR_INVALID_POINTER );
+    child = 0xdeadbeef;
+    ret = CM_Get_Child( &child, 0, 0 );
+    ok_x4( ret, ==, CR_INVALID_DEVNODE );
+    ok_x4( child, ==, 0 );
+    ret = CM_Get_Sibling( NULL, 0, 0 );
+    ok_x4( ret, ==, CR_INVALID_POINTER );
+    child = 0xdeadbeef;
+    ret = CM_Get_Sibling( &child, 0, 0 );
+    ok_x4( ret, ==, CR_INVALID_DEVNODE );
+    ok_x4( child, ==, 0 );
+
+    ret = CM_Get_Device_Interface_ListW( &guid, NULL, iface, ARRAY_SIZE(iface),
+                                         CM_GET_DEVICE_INTERFACE_LIST_PRESENT );
+    if (ret || !*iface)
+    {
+        skip( "No HID device present, skipping devnode relation tests\n" );
+        return;
+    }
+
+    size = sizeof(instance_id);
+    ret = CM_Get_Device_Interface_PropertyW( iface, &DEVPKEY_Device_InstanceId, &type,
+                                             (BYTE *)instance_id, &size, 0 );
+    ok_x4( ret, ==, CR_SUCCESS );
+    ret = CM_Locate_DevNodeW( &node, instance_id, 0 );
+    ok_x4( ret, ==, CR_SUCCESS );
+    ret = CM_Get_Parent( &parent, node, 0 );
+    if (ret)
+    {
+        skip( "HID device has no parent, skipping devnode relation tests\n" );
+        return;
+    }
+
+    ret = CM_Get_Child( &child, parent, 0 );
+    ok_x4( ret, ==, CR_SUCCESS );
+    for (i = 0; !ret && child != node && i < 1024; i++) ret = CM_Get_Sibling( &child, child, 0 );
+    ok( child == node, "failed to find devnode %#lx under parent %#lx, ret %#lx\n", node, parent, ret );
+}
+
 START_TEST(cfgmgr32)
 {
     HMODULE mod = GetModuleHandleA("cfgmgr32.dll");
@@ -4150,4 +4199,5 @@ START_TEST(cfgmgr32)
     test_DevCreateObjectQuery();
     test_DevGetObjectProperties_invalid();
     test_DevFindProperty_invalid();
+    test_CM_Get_Child_Sibling();
 }
